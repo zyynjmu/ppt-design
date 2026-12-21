@@ -19,9 +19,11 @@ ppt-design/
 │   ├── layouts.md                # 逻辑关系 → 版式配方与 16:9 画布几何
 │   ├── color.md                  # 配色三步法、内置色板与弱化强调
 │   ├── techniques.md             # 蒙版、布尔运算、平滑切换等 PPT 实操
-│   └── review-checklist.md       # 审改检查清单
+│   ├── review-checklist.md       # 审改检查清单
+│   └── figure-sourcing.md        # 科研配图分流、混合机制图工作流与确认协议 (v1.1)
 ├── scripts/
-│   ├── ppt_kit.py                # python-pptx + OOXML 绘图/渐变/渲染工具库
+│   ├── ppt_kit.py                # python-pptx + OOXML 绘图/渐变/等比置图/标注箭头/清单校验
+│   ├── fetch_assets.py           # 免 Key 开源科研图与图标检索 (Wikimedia / Europe PMC / Iconify)
 │   ├── inspect_pptx.py           # 逐页结构与设计问题启发式检查
 │   └── render.py                 # LibreOffice 渲染为 PNG 预览图
 ├── requirements.txt
@@ -48,7 +50,7 @@ ppt-design/
 ## 下载与安装
 
 ### 方式一：直接下载压缩包（无需 Git）
-前往 [Releases 页面](https://github.com/zyynjmu/ppt-design/releases/latest) 下载 `ppt-design-v1.0.0.zip`，解压出 `ppt-design` 文件夹，放到对应工具的 skills 目录：
+前往 [Releases 页面](https://github.com/zyynjmu/ppt-design/releases/latest) 下载最新版本压缩包（如 `ppt-design-v1.1.0.zip`），解压出 `ppt-design` 文件夹，放到对应工具的 skills 目录：
 
 | 工具 | 技能目录 |
 |---|---|
@@ -87,7 +89,21 @@ python3 ~/.claude/skills/ppt-design/scripts/inspect_pptx.py your_deck.pptx
 
 # 渲染全部页面为 PNG 预览（默认 80 dpi）
 python3 ~/.claude/skills/ppt-design/scripts/render.py your_deck.pptx ./preview 110
+
+# 免 Key 检索开源临床图 / 开放获取文献 / 单色矢量图标
+python3 ~/.claude/skills/ppt-design/scripts/fetch_assets.py wikimedia "retinal vein occlusion" --limit 5 --download ./fetched
+python3 ~/.claude/skills/ppt-design/scripts/fetch_assets.py epmc "branch retinal vein occlusion OCTA" --limit 5
+python3 ~/.claude/skills/ppt-design/scripts/fetch_assets.py iconify search "eye" --limit 8
 ```
+
+---
+
+## v1.1.0 更新说明
+
+- 新增 `references/figure-sourcing.md`：**按证据用途分流**科研配图（真实临床实图 / 精准通路 / 混合路线机制总图 / 矢量元件 / 封面氛围），包含一句话确认协议、实/虚线证据等级规范与质检门禁。
+- 新增 `scripts/fetch_assets.py`：仅用标准库、无需 API Key，支持 Wikimedia Commons（CC/公共域过滤 + 自动生成 `sources.json`）、Europe PMC Open Access 和 Iconify 图标检索。
+- `scripts/ppt_kit.py` 向后兼容新增：`add_pic_fit()`（等比完整置图 + 自动 EXIF 旋正）、`add_arrow()`（单向/双向/抑制 `⊣`/虚线）、`add_callout()`（原生导引线与锚点标注）、`verify_manifest()`（校验机制图关系清单）。
+- **历史存档与回退**：`v1.0.0` 已永久保留在分支 [`archive/v1.0.0`](https://github.com/zyynjmu/ppt-design/tree/archive/v1.0.0) 与 [Release v1.0.0](https://github.com/zyynjmu/ppt-design/releases/tag/v1.0.0)，随时可一键回退。
 
 在生成脚本中使用 `ppt_kit.py`：
 

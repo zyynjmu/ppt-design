@@ -40,6 +40,7 @@ from pptx.util import Emu, Inches, Pt
 
 __all__ = [
     "new_deck", "blank_slide", "add_rect", "add_shape", "add_text", "add_line", "add_picture_cover",
+    "add_pic_fit", "add_arrow", "add_callout", "verify_manifest",
     "set_fill", "set_gradient", "gradient_mask", "spotlight", "move_spotlight", "set_line", "soft_shadow",
     "set_morph", "set_fade", "name_shape", "render", "PALETTES", "SHAPES", "W", "H", "DEFAULT_FONT",
 ]
@@ -388,6 +389,154 @@ def add_picture_cover(slide, path: str, x, y, w, h, name: str | None = None):
     if name:
         pic.name = name
     return pic
+
+
+def add_pic_fit(slide, path: str, x, y, w, h, align_x: str = "center", align_y: str = "center",
+                border_color: str | None = None, border_w: float = 0.75, pad: float = 0,
+                shadow: bool = False, fix_exif: bool = True, name: str | None = None):
+    """Insert a picture preserving exact aspect ratio inside (x, y, w, h) with NO cropping.
+
+    Essential for scientific figures, clinical imaging (OCT/FFA/fundus), scale bars, and certificates.
+    Automatically applies EXIF orientation correction when fix_exif=True.
+    Returns (picture_shape, (px, py, pw, ph)) so callout leader lines can anchor accurately.
+    """
+    import io
+    from PIL import Image, ImageOps
+    with Image.open(path) as im:
+        orient = im.getexif().get(274) if hasattr(im, "getexif") else None
+        if fix_exif and orient and orient != 1:
+            upright = ImageOps.exif_transpose(im)
+            iw, ih = upright.size
+            buf = io.BytesIO()
+            fmt = (im.format or "PNG").upper()
+            if fmt not in ("JPEG", "PNG", "WEBP"):
+                fmt = "PNG"
+            if fmt == "JPEG":
+                upright = upright.convert("RGB")
+            upright.save(buf, format=fmt)
+            buf.seek(0)
+            src = buf
+        else:
+            iw, ih = im.size
+            src = path
+    avail_w = w - 2 * pad
+    avail_h = h - 2 * pad
+    scale = min(avail_w / iw, avail_h / ih)
+    pw, ph = iw * scale, ih * scale
+    if align_x == "left":
+        px = x + pad
+    elif align_x == "right":
+        px = x + w - pad - pw
+    else:
+        px = x + (w - pw) / 2
+    if align_y == "top":
+        py = y + pad
+    elif align_y == "bottom":
+        py = y + h - pad - ph
+    else:
+        py = y + (h - ph) / 2
+    if border_color is not None or shadow:
+        frame = add_rect(slide, px - 0.04, py - 0.04, pw + 0.08, ph + 0.08,
+                         fill="FFFFFF", line=border_color, line_w=border_w)
+        if shadow:
+            soft_shadow(frame, blur_pt=14, dist_pt=3.5, alpha=0.80, color="1E2F47")
+    pic = slide.shapes.add_picture(src, Inches(px), Inches(py), Inches(pw), Inches(ph))
+    if name:
+        pic.name = name
+    return pic, (px, py, pw, ph)
+
+
+def add_arrow(slide, x1, y1, x2, y2, color: str = "1E3A5F", width_pt: float = 1.8,
+              dash: str | None = None, bidir: bool = False, inhibit: bool = False,
+              name: str | None = None):
+    """Native editable directed (→), bidirectional (⇄), or inhibition (⊣) connector.
+
+    Use dash=None for established links and dash='dash' for hypotheses / pending validation.
+    For inhibition (inhibit=True), draws a crisp perpendicular T-bar cap at (x2, y2).
+    """
+    import math
+    if inhibit:
+        ln = add_line(slide, x1, y1, x2, y2, color=color, width_pt=width_pt, dash=dash,
+                      head="triangle" if bidir else None)
+        dx, dy = x2 - x1, y2 - y1
+        length = math.hypot(dx, dy) or 1.0
+        nx, ny = -dy / length, dx / length
+        half = max(0.06, width_pt * 0.042)
+        cap = add_line(slide, x2 - nx * half, y2 - ny * half, x2 + nx * half, y2 + ny * half,
+                       color=color, width_pt=width_pt)
+        if name:
+            ln.name = name
+            cap.name = f"{name}_tbar"
+        return ln
+    ln = add_line(slide, x1, y1, x2, y2, color=color, width_pt=width_pt, dash=dash,
+                  head="triangle" if bidir else None, tail="triangle")
+    if name:
+        ln.name = name
+    return ln
+
+
+def add_callout(slide, label: str, lx, ly, lw, ax, ay, color: str = "3C5880",
+                align: str = "center", dot_color: str | None = None,
+                label_bg: str | None = None, size: float = 9.8, bold: bool = True,
+                lh: float = 0.23, name_prefix: str | None = None):
+    """Native editable callout: leader line + anchor dot + text label (zero AI-baked text).
+
+    Anchor (ax, ay) should point directly to the target structure on a figure inserted via add_pic_fit().
+    """
+    sx = lx + lw / 2
+    sy = ly + lh if ly < ay else ly
+    ln = add_line(slide, sx, sy, ax, ay, color=color, width_pt=0.95)
+    dc = dot_color or color
+    dot = add_shape(slide, "ellipse", ax - 0.045, ay - 0.045, 0.09, 0.09,
+                    fill=dc, line="FFFFFF", line_w=0.8)
+    pill = None
+    if label_bg:
+        pill = add_shape(slide, "round", lx, ly, lw, lh, fill=label_bg, radius=0.35)
+    tb = add_text(slide, label, lx, ly, lw, lh, size=size, bold=bold,
+                  color=dc if label_bg else color, align=align, anchor="middle", line_spacing=1.0)
+    if name_prefix:
+        ln.name = f"{name_prefix}_line"
+        dot.name = f"{name_prefix}_dot"
+        if pill is not None:
+            pill.name = f"{name_prefix}_bg"
+        tb.name = f"{name_prefix}_label"
+    return tb
+
+
+def verify_manifest(manifest_path: str) -> tuple[bool, list[str]]:
+    """Validate a lightweight scientific figure_manifest.json alongside hybrid/mechanism slides.
+
+    Checks entity IDs referenced by every edge, flags duplicate edges, and verifies required metadata
+    for provenance and evidence grading. Returns (ok, list_of_issues).
+    """
+    import json
+    with open(manifest_path, encoding="utf-8") as f:
+        m = json.load(f)
+    issues: list[str] = []
+    for key in ("title", "evidence_status", "entities", "edges"):
+        if key not in m:
+            issues.append(f"Missing top-level field: {key}")
+    entities = m.get("entities", [])
+    eids = {e.get("id") for e in entities if isinstance(e, dict) and e.get("id")}
+    if len(eids) != len(entities):
+        issues.append("Some entities are missing a unique 'id'.")
+    seen = set()
+    for i, edge in enumerate(m.get("edges", [])):
+        u, v = edge.get("from"), edge.get("to")
+        if u not in eids:
+            issues.append(f"Edge[{i}] 'from'={u!r} is not in entities.")
+        if v not in eids:
+            issues.append(f"Edge[{i}] 'to'={v!r} is not in entities.")
+        if not edge.get("evidence_grade"):
+            issues.append(f"Edge[{i}] ({u}->{v}) is missing 'evidence_grade'.")
+        sig = (u, v, edge.get("relation", ""))
+        if sig in seen:
+            issues.append(f"Duplicate edge detected: {sig}")
+        seen.add(sig)
+    for i, comp in enumerate(m.get("ai_generated_components", [])):
+        if comp.get("contains_text_or_arrows") is True:
+            issues.append(f"AI component[{i}] ({comp.get('file')}) contains baked-in text/arrows.")
+    return (len(issues) == 0, issues)
 
 
 # ---------------------------------------------------------------- transitions

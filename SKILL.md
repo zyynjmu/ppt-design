@@ -33,6 +33,14 @@ If unclear, default to Plan mode for ≤ 3 slides of text, and Generate mode whe
 | `references/techniques.md` | Writing PowerPoint step-by-step instructions; masks, boolean ops, morph, tables, pictures, plugins |
 | `references/color.md` | Choosing or critiquing a palette |
 | `references/review-checklist.md` | Review mode |
+| `references/figure-sourcing.md` | Whenever slides need missing clinical images, scientific icons, or mechanism/pathology schematics |
+
+## Scientific figure sourcing & hybrid schematics
+Route every visual asset by **what it needs to prove** (not by an arbitrary AI-image quota) — see `references/figure-sourcing.md`:
+- **Empirical evidence** (OCT/OCTA, fundus photo, microscopy, pathology, plots): traceable originals or open-licensed repositories (`scripts/fetch_assets.py wikimedia|epmc|iconify`). **Never** generate or alter with AI. Visually verify disease/modality match, baked-in marks, resolution, and de-identification after download; keep credits in `sources.json` / speaker notes.
+- **Mechanisms / pathology** (e.g. barrier breakdown, cellular crosstalk): use the **hybrid workflow** — assemble open vectors or generate **text-free, arrow-free** base components (reusing the same base for control-vs-disease pairs), then overlay **all** labels, leader lines, solid/dashed arrows, and `⊣` inhibition marks as native editable PPT objects (`add_pic_fit`, `add_callout`, `add_arrow`).
+- **One-line confirmation gate**: before creating a mechanism schematic whose scientific details aren't already in the user's text, confirm only `模型/区室` · `实体` · `关系与线型(实线=公认/虚线=假说)` · `语境`; never fabricate doses, times, or numeric values. Save a companion `figure_manifest.json` and check it with `verify_manifest()`.
+- **No-key portability**: works with zero API keys via `fetch_assets.py` + native vectors. Delegate raster/SVG generation only when the host provides an image tool or scientific-figure skill; never invoke paid upload/reconstruction services without explicit user approval.
 
 ## Plan mode
 Output per slide, in Chinese unless the user writes otherwise:
@@ -60,7 +68,8 @@ Use `scripts/ppt_kit.py` (python-pptx + XML helpers). The generic pptx/pptxgenjs
 ```python
 import sys; sys.path.insert(0, "<this skill dir>/scripts")
 from ppt_kit import *          # new_deck, blank_slide, add_rect, add_shape, add_text, add_line,
-                               # add_picture_cover, set_gradient, gradient_mask, spotlight, move_spotlight,
+                               # add_picture_cover, add_pic_fit, add_arrow, add_callout, verify_manifest,
+                               # set_gradient, gradient_mask, spotlight, move_spotlight,
                                # set_line, soft_shadow, set_morph, set_fade, name_shape, render, PALETTES, SHAPES, W, H
 P = PALETTES["academic"]
 prs = new_deck(); s = blank_slide(prs, bg=P["aux"])
