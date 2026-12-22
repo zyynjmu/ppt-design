@@ -7,27 +7,35 @@ documented APIs. Never scrapes websites or bypasses paywalls.
 Subcommands:
     wikimedia  Search Wikimedia Commons for CC/public-domain images (+ optional --download).
     epmc       Search Europe PMC Open Access (CC-BY) peer-reviewed articles.
+    figs       Search figure CAPTIONS inside open-access papers (best for wAMD, OIR, flat mounts).
+    figs-get   Download one figure found by `figs`, with its licence and caption in sources.json.
     iconify    Search Iconify icons or download a single-color tinted SVG icon.
 
 Examples:
     python3 fetch_assets.py wikimedia "retinal vein occlusion" --limit 6
     python3 fetch_assets.py wikimedia "branch retinal vein occlusion" --limit 3 --download ./assets_fetched
     python3 fetch_assets.py epmc "branch retinal vein occlusion OCTA" --limit 5
+    python3 fetch_assets.py figs "oxygen-induced retinopathy|OIR" --must "flat mount,flat-mounted,whole mount" --limit 5
+    python3 fetch_assets.py figs-get PMC1234567 figure_file.jpg --out ./assets_fetched
     python3 fetch_assets.py iconify search "eye" --limit 8
     python3 fetch_assets.py iconify get "mdi:eye-outline" --color 244068 --out ./eye.svg
 """
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout, as_completed
 
-UA = "ppt-design-skill/1.1 (https://github.com/zyynjmu/ppt-design; open-access asset helper)"
+UA = "ppt-design-skill/1.2 (open-access asset helper)"
 ALLOWED_MIMES = {"image/jpeg", "image/png", "image/webp", "image/svg+xml"}
 
 
@@ -78,7 +86,11 @@ def cmd_wikimedia(args: argparse.Namespace) -> int:
         "iiprop": "url|size|mime|extmetadata",
         "iiurlwidth": str(args.width),
     })
-    data = _http_get_json(f"https://commons.wikimedia.org/w/api.php?{params}")
+    for attempt in range(3):  # the search backend is often briefly "too busy"
+        data = _http_get_json(f"https://commons.wikimedia.org/w/api.php?{params}")
+        if "too-busy" not in str(data.get("error", {}).get("code", "")) or attempt == 2:
+            break
+        time.sleep(4)
     if "error" in data:
         err = data["error"]
         print(f"Wikimedia API error ({err.get('code')}): {err.get('info')}", file=sys.stderr)
@@ -180,6 +192,125 @@ def cmd_epmc(args: argparse.Namespace) -> int:
     return 0
 
 
+PMC_STORE = "https://pmc-oa-opendata.s3.amazonaws.com"
+EPMC = "https://www.ebi.ac.uk/europepmc/webservices/rest"
+_REUSED = re.compile(r"reproduced|reprinted|adapted from|with permission|courtesy of|copyright", re.I)
+
+
+def _xml_license(root: ET.Element) -> str:
+    """Return a short licence name read from the article itself ('' if unclear)."""
+    for lic in root.iter("license"):
+        blob = ET.tostring(lic, encoding="unicode").lower()
+        m = re.search(r"creativecommons\.org/(licenses/([a-z\-]+)/([\d.]+)|publicdomain/zero)", blob)
+        if m:
+            return f"CC {m.group(2).upper()} {m.group(3)}" if m.group(2) else "CC0"
+    return ""
+
+
+def _article(pmcid: str) -> tuple[str, list[dict]]:
+    root = ET.fromstring(_http_get_bytes(f"{EPMC}/{pmcid}/fullTextXML", timeout=12))
+    figs = []
+    for fig in root.iter("fig"):
+        hrefs = [v for g in fig.iter("graphic") for k, v in g.attrib.items() if k.endswith("href")]
+        cap = fig.find("caption")
+        text = re.sub(r"\s+", " ", " ".join(cap.itertext())).strip() if cap is not None else ""
+        label = fig.find("label")
+        if hrefs:
+            figs.append({"label": "".join(label.itertext()).strip() if label is not None else "",
+                         "file": hrefs[0], "caption": text})
+    return _xml_license(root), figs
+
+
+def _alts(text: str) -> list[str]:
+    return [t.strip() for t in re.split(r"[|,]", text or "") if t.strip()]
+
+
+def _mentions(caption: str, terms: list[str]) -> bool:
+    """Whole-word match, so 'OIR' does not hit 'reservoir'; 'neovascular' does not hit 'non-neovascular'."""
+    return any(re.search(rf"(?<![A-Za-z])(?<!non-)(?<!non )(?<!non\u2010)(?<!non\u2011){re.escape(t)}(?![A-Za-z])", caption, re.I) for t in terms)
+
+
+def cmd_figs(args: argparse.Namespace) -> int:
+    topic, must = _alts(args.query), _alts(args.must)
+    group = lambda terms: "(" + " OR ".join(f'FIG:"{t}"' for t in terms) + ")"
+    q = " AND ".join([group(topic)] + ([group(must)] if must else []) + ["OPEN_ACCESS:y", 'LICENSE:"cc by"'])
+    params = urllib.parse.urlencode({"query": q, "format": "json", "pageSize": str(args.papers), "sort": args.sort})
+    hits = _http_get_json(f"{EPMC}/search?{params}").get("resultList", {}).get("result", [])
+    hits = [h for h in hits if h.get("pmcid")]
+    out, failed = [], 0
+    deadline = time.monotonic() + args.seconds
+    pool = ThreadPoolExecutor(4)
+    jobs = {pool.submit(_article, h["pmcid"]): h for h in hits}
+    try:
+        for job in as_completed(jobs, timeout=max(1, deadline - time.monotonic())):
+            h = jobs[job]
+            try:
+                lic, figs = job.result()
+            except (urllib.error.URLError, ET.ParseError, OSError):
+                failed += 1
+                continue
+            if not _license_ok(lic):
+                continue
+            # the SAME caption must name the topic and the modality; one figure per paper keeps variety
+            f = next((f for f in figs if _mentions(f["caption"], topic)
+                      and (not must or _mentions(f["caption"], must))), None)
+            if f:
+                out.append({"pmcid": h["pmcid"], **f, "caption": f["caption"][:420], "license": lic,
+                            "year": h.get("pubYear", ""), "journal": h.get("journalTitle", ""),
+                            "article": h.get("title", ""), "doi": h.get("doi", ""),
+                            "third_party_warning": bool(_REUSED.search(f["caption"]))})
+            if len(out) >= args.limit:
+                break
+    except FuturesTimeout:
+        print(f"Time limit of {args.seconds}s reached; showing what was found.", file=sys.stderr)
+    pool.shutdown(wait=False, cancel_futures=True)
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    print(f"{len(hits)} candidate paper(s), {failed} unreadable, {len(out)} matching figure(s).", file=sys.stderr)
+    return 0
+
+
+def cmd_figs_get(args: argparse.Namespace) -> int:
+    lic, figs = _article(args.pmcid)
+    if not _license_ok(lic):
+        print(f"Refused: licence of {args.pmcid} is {lic or 'unclear'}.", file=sys.stderr)
+        return 1
+    stem = os.path.splitext(os.path.basename(args.file))[0]
+    meta = next((f for f in figs if os.path.splitext(os.path.basename(f["file"]))[0] == stem), None)
+    if not re.fullmatch(r"PMC\d+", args.pmcid) or meta is None:
+        print(f"{args.file} is not a figure of {args.pmcid}. Available: {[f['file'] for f in figs]}", file=sys.stderr)
+        return 1
+    os.makedirs(args.out, exist_ok=True)
+    # NCBI's public PMC store holds every figure as its own file, so no whole-package download is needed.
+    listing = _http_get_bytes(f"{PMC_STORE}/?list-type=2&prefix={args.pmcid}.&max-keys=1000", timeout=15).decode("utf-8")
+    keys = [html.unescape(k) for k in re.findall(r"<Key>(.*?)</Key>", listing)]
+    keys = [k for k in keys if os.path.splitext(os.path.basename(k))[0] == stem
+            and k.lower().endswith((".jpg", ".jpeg", ".png", ".webp"))]
+    if not keys:
+        print(f"Not available as a single file. Open https://pmc.ncbi.nlm.nih.gov/articles/{args.pmcid}/ instead.", file=sys.stderr)
+        return 1
+    best = max(keys, key=lambda k: int((re.match(r"PMC\d+\.(\d+)/", k) or [0, 0])[1]))  # newest version
+    raw = _http_get_bytes(f"{PMC_STORE}/{urllib.parse.quote(best)}", timeout=40)
+    dst = os.path.join(args.out, _safe_filename(f"{args.pmcid}_{os.path.basename(best)}"))
+    with open(dst, "wb") as f:
+        f.write(raw)
+    rec = {"local_file": dst, "pmcid": args.pmcid, "license": lic, **meta,
+           "third_party_warning": bool(_REUSED.search(meta["caption"])),
+           "page_url": f"https://pmc.ncbi.nlm.nih.gov/articles/{args.pmcid}/"}
+    src = os.path.join(args.out, "sources.json")
+    old = []
+    if os.path.isfile(src):
+        try:
+            with open(src, encoding="utf-8") as f:
+                old = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            old = []
+    with open(src, "w", encoding="utf-8") as f:
+        json.dump([o for o in old if o.get("local_file") != dst] + [rec], f, ensure_ascii=False, indent=2)
+    print(json.dumps(rec, ensure_ascii=False, indent=2))
+    print("REMINDER: look at the image, check disease/modality/panel, and cite the paper on the slide or in notes.", file=sys.stderr)
+    return 0
+
+
 def cmd_iconify_search(args: argparse.Namespace) -> int:
     params = urllib.parse.urlencode({"query": args.query, "limit": str(args.limit)})
     data = _http_get_json(f"https://api.iconify.design/search?{params}")
@@ -233,6 +364,21 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("--limit", type=int, default=6)
     pe.add_argument("--sort", default="CITED desc", help="Sort order, e.g. 'CITED desc' or 'P_PDATE_D desc'.")
     pe.set_defaults(func=cmd_epmc)
+
+    pf = sub.add_parser("figs", help="Search figure captions in open-access papers.")
+    pf.add_argument("query", help="Topic in English; separate synonyms with | (e.g. 'oxygen-induced retinopathy|OIR').")
+    pf.add_argument("--must", help="Modality words separated by commas; the same caption must contain at least one.")
+    pf.add_argument("--limit", type=int, default=6)
+    pf.add_argument("--papers", type=int, default=16, help="How many papers to open.")
+    pf.add_argument("--seconds", type=int, default=35, help="Stop opening papers after this long.")
+    pf.add_argument("--sort", default="CITED desc")
+    pf.set_defaults(func=cmd_figs)
+
+    pg = sub.add_parser("figs-get", help="Download one figure listed by `figs`.")
+    pg.add_argument("pmcid")
+    pg.add_argument("file", help="The 'file' value printed by `figs`.")
+    pg.add_argument("--out", required=True)
+    pg.set_defaults(func=cmd_figs_get)
 
     pi = sub.add_parser("iconify", help="Search or fetch single-color SVG icons via Iconify API.")
     isub = pi.add_subparsers(dest="icmd", required=True)

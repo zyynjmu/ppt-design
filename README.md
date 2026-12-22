@@ -20,10 +20,15 @@ ppt-design/
 │   ├── color.md                  # 配色三步法、内置色板与弱化强调
 │   ├── techniques.md             # 蒙版、布尔运算、平滑切换等 PPT 实操
 │   ├── review-checklist.md       # 审改检查清单
-│   └── figure-sourcing.md        # 科研配图分流、混合机制图工作流与确认协议 (v1.1)
+│   ├── result-figures.md         # 已有结果图：清点、裁切放大、淡化高亮、中文解读卡片 (v1.3)
+│   ├── figure-sourcing.md        # 科研配图分流、开源图片检索与确认协议
+│   └── figure-prompts.md         # 概念图：图槽卡、生图提示词、回图检查与转矢量 (v1.3)
+├── assets/
+│   └── style_reference_flat.png  # 概念图的平涂风格参考
 ├── scripts/
 │   ├── ppt_kit.py                # python-pptx + OOXML 绘图/渐变/等比置图/标注箭头/清单校验
-│   ├── fetch_assets.py           # 免 Key 开源科研图与图标检索 (Wikimedia / Europe PMC / Iconify)
+│   ├── fetch_assets.py           # 免 Key 开源科研图与图标检索 (Wikimedia / Europe PMC / 文献图注 / Iconify)
+│   ├── figure_intake.py          # 检查生成的概念图，并转成矢量
 │   ├── inspect_pptx.py           # 逐页结构与设计问题启发式检查
 │   └── render.py                 # LibreOffice 渲染为 PNG 预览图
 ├── requirements.txt
@@ -44,13 +49,14 @@ ppt-design/
 - **视觉预览渲染（可选，但推荐）**：
   - 安装 [LibreOffice](https://www.libreoffice.org/)（命令行可执行 `soffice`）
   - 推荐同时安装 `poppler`（macOS：`brew install poppler`）提供 `pdftoppm`
+- **概念图转矢量（可选）**：`figure_intake.py vector` 需要 `vtracer`，未安装时脚本会给出安装命令
 
 ---
 
 ## 下载与安装
 
 ### 方式一：直接下载压缩包（无需 Git）
-前往 [Releases 页面](https://github.com/zyynjmu/ppt-design/releases/latest) 下载最新版本压缩包（如 `ppt-design-v1.1.0.zip`），解压出 `ppt-design` 文件夹，放到对应工具的 skills 目录：
+前往 [Releases 页面](https://github.com/zyynjmu/ppt-design/releases/latest) 下载最新版本压缩包（如 `ppt-design-v1.3.0.zip`），解压出 `ppt-design` 文件夹，放到对应工具的 skills 目录：
 
 | 工具 | 技能目录 |
 |---|---|
@@ -97,6 +103,15 @@ python3 ~/.claude/skills/ppt-design/scripts/fetch_assets.py iconify search "eye"
 ```
 
 ---
+
+## v1.3.0 更新说明
+
+- **已有结果图一律用原图**（`references/result-figures.md`）：先清点每个小图并安排到页面，再裁切放大，用淡化、加框、编号引导视线，旁边配中文解读卡片。有原图就不重画，要重画必须先问用户。
+- **概念图改为写提示词**（`references/figure-prompts.md`）：Skill 不再自己画细胞和机制图，而是定好版式，写出可直接粘贴到 GPT image2 或 Nano Banana 的提示词；回图后用 `scripts/figure_intake.py` 检查并转成矢量。
+- `scripts/fetch_assets.py` 新增 `figs` / `figs-get`：按图注检索开放获取论文里的真实图片。
+- `scripts/ppt_kit.py` 向后兼容新增：`add_fig_crop()`、`figure_text()`、`dim_region()`、`highlight_frame()`、`add_badge()`、`add_svg_shapes()`。
+- 制作流程写明排版细节要求（渐变、图标、淡化、平滑切换）和模版页脚检查。
+- v1.2 为内部版本，未单独发布，其内容已包含在本版。
 
 ## v1.1.0 更新说明
 

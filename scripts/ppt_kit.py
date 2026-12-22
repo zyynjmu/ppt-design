@@ -40,7 +40,8 @@ from pptx.util import Emu, Inches, Pt
 
 __all__ = [
     "new_deck", "blank_slide", "add_rect", "add_shape", "add_text", "add_line", "add_picture_cover",
-    "add_pic_fit", "add_arrow", "add_callout", "verify_manifest",
+    "add_pic_fit", "add_arrow", "add_callout", "add_svg_shapes", "verify_manifest",
+    "add_fig_crop", "figure_text", "dim_region", "highlight_frame", "add_badge",
     "set_fill", "set_gradient", "gradient_mask", "spotlight", "move_spotlight", "set_line", "soft_shadow",
     "set_morph", "set_fade", "name_shape", "render", "PALETTES", "SHAPES", "W", "H", "DEFAULT_FONT",
 ]
@@ -446,6 +447,103 @@ def add_pic_fit(slide, path: str, x, y, w, h, align_x: str = "center", align_y: 
     return pic, (px, py, pw, ph)
 
 
+def figure_text(svg_path: str):
+    """Read an SVG figure's own text: returns ((width, height), [(x, y, text), ...]) in viewBox units.
+    Use it to find crop boxes and to check numbers typed on slides. Text saved as outlines is not found."""
+    import html
+    import re
+    with open(svg_path, encoding="utf8") as f:
+        src = f.read()
+    vb = re.search(r'viewBox="([^"]+)"', src)
+    if not vb:
+        raise ValueError(f"{svg_path}: no viewBox")
+    _, _, vw, vh = (float(v) for v in re.split(r"[ ,]+", vb.group(1).strip()))
+    out = []
+    for m in re.finditer(r"<text([^>]*)>(.*?)</text>", src, re.S):
+        x, y = (re.search(rf'\s{k}="([-\d.]+)"', m.group(1)) for k in "xy")
+        if x and y:
+            pos = float(x.group(1)), float(y.group(1))
+        else:
+            t = re.search(r"translate\(\s*([-\d.]+)[ ,]+([-\d.]+)", m.group(1))
+            if not t:
+                continue
+            pos = float(t.group(1)), float(t.group(2))
+        out.append((*pos, html.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()))
+    return (vw, vh), out
+
+
+_FIG_CACHE: dict = {}
+
+
+def add_fig_crop(slide, path: str, x, y, w, box=None, units=None, name: str | None = None):
+    """Place the user's original result figure, cropped to box, at width w. The aspect ratio is always kept.
+
+    box = (x0, y0, x1, y1) in figure units; units = (width, height) of the whole figure in those units
+    (default: pixels; pass the size from figure_text() to use SVG coordinates).
+    Returns (picture, X, Y): X(v) and Y(v) turn figure coordinates into slide inches for overlays.
+    TIFF is converted to PNG once. The crop is a PowerPoint crop, so the user can reset or adjust it."""
+    import io
+    from PIL import Image
+    key = (os.path.abspath(path), os.path.getmtime(path))
+    if key not in _FIG_CACHE:
+        with Image.open(path) as im:
+            if path.lower().endswith((".tif", ".tiff")):
+                buf = io.BytesIO()
+                im.convert("RGB").save(buf, "PNG", dpi=im.info.get("dpi", (300, 300)))
+                data = buf.getvalue()
+            else:
+                with open(path, "rb") as f:
+                    data = f.read()
+            _FIG_CACHE[key] = (data, im.size)
+    data, (iw, ih) = _FIG_CACHE[key]
+    uw, uh = units or (iw, ih)
+    if abs((uw / uh) / (iw / ih) - 1) > 0.01:
+        raise ValueError(f"units {uw}x{uh} do not match the picture's aspect ratio {iw}x{ih}")
+    x0, y0, x1, y1 = box or (0, 0, uw, uh)
+    if not (0 <= x0 < x1 <= uw * 1.001 and 0 <= y0 < y1 <= uh * 1.001):
+        raise ValueError(f"box {box} is outside the figure {uw}x{uh}")
+    k = w / (x1 - x0)
+    pic = slide.shapes.add_picture(io.BytesIO(data), Inches(x), Inches(y), Inches(w), Inches((y1 - y0) * k))
+    pic.crop_left, pic.crop_right = x0 / uw, max(0.0, 1 - x1 / uw)
+    pic.crop_top, pic.crop_bottom = y0 / uh, max(0.0, 1 - y1 / uh)
+    if name:
+        pic.name = name
+    return pic, (lambda v: x + (v - x0) * k), (lambda v: y + (v - y0) * k)
+
+
+def dim_region(slide, X, Y, box, transparency: float = 0.35, color: str = "FFFFFF", name: str | None = None):
+    """Fade part of a figure with an overlay (弱化 not 标红). box in figure units, X/Y from add_fig_crop."""
+    x0, y0, x1, y1 = box
+    r = add_rect(slide, X(x0), Y(y0), X(x1) - X(x0), Y(y1) - Y(y0), fill=color, transparency=transparency)
+    return name_shape(r, name) if name else r
+
+
+def highlight_frame(slide, X, Y, box, color: str = "C0504D", width_pt: float = 1.75, name: str | None = None):
+    """Unfilled frame around the row, column or cell under discussion. box in figure units."""
+    x0, y0, x1, y1 = box
+    r = add_rect(slide, X(x0), Y(y0), X(x1) - X(x0), Y(y1) - Y(y0))
+    set_fill(r, None)
+    set_line(r, color, width_pt)
+    return name_shape(r, name) if name else r
+
+
+def add_badge(slide, n, cx, cy, color: str = "3C5881", d: float = 0.32, name: str | None = None):
+    """Small numbered circle centred at (cx, cy) inches; repeat the number on the matching reading card."""
+    b = add_shape(slide, "ellipse", cx - d / 2, cy - d / 2, d, d, fill=color)
+    tf = b.text_frame
+    tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    p = tf.paragraphs[0]
+    p.alignment = PP_ALIGN.CENTER
+    r = p.add_run()
+    r.text = str(n)
+    r.font.size, r.font.bold = Pt(round(d * 44)), True
+    r.font.color.rgb = RGBColor(255, 255, 255)
+    if name:
+        b.name = name
+    return b
+
+
 def add_arrow(slide, x1, y1, x2, y2, color: str = "1E3A5F", width_pt: float = 1.8,
               dash: str | None = None, bidir: bool = False, inhibit: bool = False,
               name: str | None = None):
@@ -501,6 +599,145 @@ def add_callout(slide, label: str, lx, ly, lw, ax, ay, color: str = "3C5880",
             pill.name = f"{name_prefix}_bg"
         tb.name = f"{name_prefix}_label"
     return tb
+
+
+def _svg_path_segments(d: str) -> list[list[tuple]]:
+    """Parse the M/L/H/V/C/S/Z subset that vtracer writes into absolute subpaths."""
+    import re
+    toks = re.findall(r"[A-Za-z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", d)
+    subs, cur, i, cmd = [], [], 0, ""
+    x = y = sx = sy = 0.0
+    last_c2 = None
+    while i < len(toks):
+        if toks[i].isalpha():
+            cmd = toks[i]
+            i += 1
+            if cmd in "Zz":
+                if cur:
+                    cur.append(("Z",))
+                x, y, last_c2 = sx, sy, None
+                continue
+        up, rel = cmd.upper(), cmd.islower()
+        n = {"M": 2, "L": 2, "H": 1, "V": 1, "C": 6, "S": 4}.get(up)
+        if n is None or i + n > len(toks):
+            raise ValueError(f"Unsupported SVG path command: {cmd!r}")
+        v = [float(t) for t in toks[i:i + n]]
+        i += n
+        ox, oy = (x, y) if rel else (0.0, 0.0)
+        if up == "H":
+            x = ox + v[0]
+        elif up == "V":
+            y = oy + v[0]
+        else:
+            pts = [(ox + v[k], oy + v[k + 1]) for k in range(0, n, 2)]
+            if up == "S":
+                c1 = (2 * x - last_c2[0], 2 * y - last_c2[1]) if last_c2 else (x, y)
+                pts = [c1, *pts]
+            x, y = pts[-1]
+        if up == "M":
+            cur = [("M", (x, y))]
+            subs.append(cur)
+            sx, sy = x, y
+            cmd = "l" if rel else "L"  # extra pairs after M are lines
+        elif up in "CS":
+            cur.append(("C", *pts))
+        else:
+            cur.append(("L", (x, y)))
+        last_c2 = pts[1] if up in "CS" else None
+    return subs
+
+
+def _path_bounds(subs) -> tuple[float, float, float, float]:
+    xs, ys, p0 = [], [], (0.0, 0.0)
+    for seg in (s for sub in subs for s in sub):
+        if seg[0] == "Z":
+            continue
+        if seg[0] == "C":
+            a, b, c = seg[1:]
+            for k in range(1, 13):
+                t = k / 12
+                q = [(1 - t) ** 3 * p0[j] + 3 * (1 - t) ** 2 * t * a[j] + 3 * (1 - t) * t * t * b[j] + t ** 3 * c[j]
+                     for j in (0, 1)]
+                xs.append(q[0])
+                ys.append(q[1])
+        else:
+            xs.append(seg[1][0])
+            ys.append(seg[1][1])
+        p0 = seg[-1]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def add_svg_shapes(slide, svg_path: str, x, y, w, h, names: dict | None = None,
+                   recolor: dict | None = None, name: str = "figure"):
+    """Insert a flat traced SVG as native PowerPoint shapes, one editable shape per path, in one group.
+
+    Use only when `figure_intake.py vector` says vector_ok. The full-canvas white backdrop is skipped.
+    names: {"93CCC5": "内皮"} labels shapes by nearest colour in the selection pane.
+    recolor: {"93CCC5": "93CCC5"} snaps nearest traced colours to the exact deck colour.
+    Returns (group, to_slide); to_slide(u, v) turns figure fractions 0-1 into slide inches for callouts.
+    """
+    root = etree.parse(svg_path, etree.XMLParser(resolve_entities=False, no_network=True)).getroot()
+    vb = root.get("viewBox")
+    if vb:
+        vx, vy, vw, vh = (float(t) for t in vb.replace(",", " ").split())
+    else:
+        vx = vy = 0.0
+        vw, vh = (float(root.get(k).replace("px", "")) for k in ("width", "height"))
+    scale = min(w / vw, h / vh)
+    px, py = x + (w - vw * scale) / 2, y + (h - vh * scale) / 2
+
+    def near(table, hexc):
+        rgb = lambda c: [int(c[k:k + 2], 16) for k in (0, 2, 4)]
+        best = min(table or {}, key=lambda c: sum((a - b) ** 2 for a, b in zip(rgb(c), rgb(hexc))), default=None)
+        if best and sum((a - b) ** 2 for a, b in zip(rgb(best), rgb(hexc))) <= 40 ** 2:
+            return table[best]
+        return None
+
+    group = slide.shapes.add_group_shape()
+    group.name = name
+    seen: dict[str, int] = {}
+    E = 914400
+    for el in root.iter("{http://www.w3.org/2000/svg}path"):
+        if el.get("transform"):
+            raise ValueError("SVG transforms are not supported; re-trace with figure_intake.py vector.")
+        fill = (el.get("fill") or "").lstrip("#").upper()
+        if len(fill) != 6:
+            continue
+        subs = _svg_path_segments(el.get("d") or "")
+        if not subs:
+            continue
+        x0, y0, x1, y1 = _path_bounds(subs)
+        if x1 - x0 >= 0.98 * vw and y1 - y0 >= 0.98 * vh and min(int(fill[k:k + 2], 16) for k in (0, 2, 4)) > 240:
+            continue
+        ew, eh = max(1, round((x1 - x0) * scale * E)), max(1, round((y1 - y0) * scale * E))
+        shp = group.shapes.add_shape(MSO_SHAPE.RECTANGLE, round((px + (x0 - vx) * scale) * E),
+                                     round((py + (y0 - vy) * scale) * E), ew, eh)
+        shp.fill.solid()
+        shp.fill.fore_color.rgb = RGBColor.from_string((near(recolor, fill) or fill).upper())
+        shp.line.fill.background()
+        style = shp._element.find(qn("p:style"))
+        if style is not None:
+            shp._element.remove(style)  # no theme shadow
+        label = near(names, fill) or f"#{fill}"
+        seen[label] = seen.get(label, 0) + 1
+        shp.name = f"{label} {seen[label]}"
+        pt = lambda q: f'<a:pt x="{round((q[0] - x0) * scale * E)}" y="{round((q[1] - y0) * scale * E)}"/>'
+        body = ""
+        for seg in (s for sub in subs for s in sub):
+            if seg[0] == "Z":
+                body += "<a:close/>"
+            elif seg[0] == "C":
+                body += "<a:cubicBezTo>" + "".join(map(pt, seg[1:])) + "</a:cubicBezTo>"
+            else:
+                tag = "moveTo" if seg[0] == "M" else "lnTo"
+                body += f"<a:{tag}>{pt(seg[1])}</a:{tag}>"
+        geom = etree.fromstring(
+            '<a:custGeom xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:avLst/><a:gdLst/><a:ahLst/>'
+            '<a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst>'
+            f'<a:path w="{ew}" h="{eh}">{body}</a:path></a:pathLst></a:custGeom>')
+        old = shp._element.spPr.find(qn("a:prstGeom"))
+        old.getparent().replace(old, geom)
+    return group, (lambda u, v: (px + u * vw * scale, py + v * vh * scale))
 
 
 def verify_manifest(manifest_path: str) -> tuple[bool, list[str]]:

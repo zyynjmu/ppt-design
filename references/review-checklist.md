@@ -30,7 +30,12 @@ Run `scripts/inspect_pptx.py deck.pptx` (machine hints) and `scripts/render.py d
 - [P1] Several pictures of different sizes scattered around. Fix: uniform size or grid (图片题注列表), waterfall.
 - [P2] Hard picture edges on a solid background. Fix: a gradient fade into the background.
 
+- [P0] The user's own result figure was redrawn, or rows, columns, axis or legend were dropped. Fix: put the original back, cropped by panel (`result-figures.md`).
+- [P1] Text inside a result figure is under about 7 pt on the slide. Fix: crop and enlarge, or add a zoom slide.
+- [P1] Panels missing from the deck without the user being told. Fix: add backup slides or say so.
+
 ## F. Deck-level
+- [P1] Template leftovers: date placeholder unreadable on the footer bar, page number missing, sample text.
 - [P1] Inconsistent title position, size, or fonts across slides. Use theme fonts.
 - [P2] Gratuitous animation. Keep morph for 讲到谁强调谁 only.
 
